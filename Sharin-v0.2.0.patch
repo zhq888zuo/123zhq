@@ -1,0 +1,58 @@
+--- a/krkrsdl2/data/startup.tjs
++++ b/krkrsdl2/data/startup.tjs
+@@ -1912,16 +1912,29 @@
+ };
+-buildLauncherArt();
+ paintTo(launcherLayer);
+-bootMark("art");
+-rescanLibrary();
+-bootMark("scan");
+-redraw();
+-bootMark("firstpaint");
++var sharinReady = false;
++try {
++    refreshMemoryState();
++    if (!memoryOk) throw new Exception("请使用完整内存模式启动。");
++    var sharin = buildGame("Sharin");
++    ensureGameFiles(sharin);
++    sharin.entry = -1;
++    for (var si = 0; si < sharin.files.count; si++) {
++        if (sharin.files[si].toLowerCase() == "akcn.xp3") sharin.entry = si;
++    }
++    if (sharin.entry < 0) throw new Exception("未找到 Sharin/akcn.xp3");
++    games.add(sharin);
++    selectedFolder = 0;
++    sharinReady = true;
++} catch (e) {
++    Debug.message("[Sharin] " + e.message);
++    buildLauncherArt();
++    rescanLibrary();
++    statusText = e.message;
++    redraw();
++}
+ launcherWindow.visible = true;
+-Debug.message("[launcher] ready, folders=" + games.count + " gameFiles=deferred; A=confirm B=back X=options Y=refresh");
++if (sharinReady) {
++    launching = true;
++    performLaunch();
++}
+-if (Storages.isExistentStorage("sdmc:/switch/KRKR-ns/autocycle.txt") && games.count > 0) {
+-    selectFolder(Storages.getAutocycleRound() % games.count);
+-    keepSelectionVisible(false);
+-    requestLaunch();
+-}
+ // Test harness: a marker file names one game to enter without touching the
+@@ -1957,5 +1970,1 @@
+ };
+-if (Storages.isExistentStorage("sdmc:/switch/KRKR-ns/autolaunch.tjs") && games.count > 0) {
+-    try { Scripts.execStorage("sdmc:/switch/KRKR-ns/autolaunch.tjs"); }
+-    catch (e) { Debug.message("[autolaunch] marker exec failed: " + e.message); }
+-}
+--- a/krkrsdl2/src/core/sdl2/SDLApplication.cpp
++++ b/krkrsdl2/src/core/sdl2/SDLApplication.cpp
+@@ -7245,3 +7245,5 @@
+ 	krkrsdl3::TVPReleaseRenderBackendForSessionEnd();
++	Application->Terminate();
++	return;
+ 
+ 	// Preferred: restart the application.  Re-using one process/TJS engine

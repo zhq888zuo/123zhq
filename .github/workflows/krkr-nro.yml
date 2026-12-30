@@ -1,0 +1,100 @@
+name: KRKR Switch NRO
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/krkr-nro-build]
+    paths:
+      - .github/workflows/krkr-nro.yml
+      - Sharin-v0.2.0.patch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkita64:latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITA64: /opt/devkitpro/devkitA64
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      BASE_REV: d4fd1aced2bd8160660491f25b2c1f9330430676
+      BATCH_REV: ddeb8bcffc123dc9816c10028f6a0f6b73d2f995
+    steps:
+      - name: 准备工具链
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl cmake ninja-build pkg-config python3 make patch xz-utils gcc g++
+          dkp-pacman -Syu --noconfirm --needed switch-dev switch-sdl2 switch-libpng switch-libwebp switch-libvorbis switch-libogg switch-lz4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 获取固定版本的引擎和批量版视频模块
+        run: |
+          set -euo pipefail
+          mkdir -p batch/upstream/krkr-ns dist
+          curl -fsSL --retry 3 "https://codeload.github.com/postskt/krkr-switch-batch/tar.gz/$BATCH_REV" | tar xz --strip-components=1 -C batch
+          engine="$PWD/batch/upstream/krkr-ns"
+          curl -fsSL --retry 3 "https://codeload.github.com/DrFlyingPig/krkr-ns/tar.gz/$BASE_REV" | tar xz --strip-components=1 -C "$engine"
+          movie=krkrsdl2/src/core/visual/sdl2
+          cp batch/"$movie"/SwitchMovieOverlay.{cpp,h} "$engine/$movie/"
+          sed -i 's/\r$//' batch/tools/build_nro_wsl.sh "$engine"/tools/{build_ffmpeg_switch.sh,ffmpeg-horizon.patch} "$engine"/krkrsdl2/{data/startup.tjs,src/core/sdl2/SDLApplication.cpp}
+          patch --batch --dry-run -d "$engine" -p1 < Sharin-v0.2.0.patch
+      - name: 编译 FFmpeg 7.1
+        run: |
+          set -euo pipefail
+          cd batch/upstream/krkr-ns
+          mkdir -p out
+          export FFMPEG_ARCHIVE="$PWD/out/ffmpeg-7.1.tar.xz"
+          curl -fsSL --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz -o "$FFMPEG_ARCHIVE"
+          echo "40973d44970dbc83ef302b0609f2e74982be2d85916dd2ee7472d30678a7abe6  $FFMPEG_ARCHIVE" | sha256sum -c -
+          FFMPEG_MAKE=/usr/bin/make FFMPEG_HOST_CC=/usr/bin/gcc bash tools/build_ffmpeg_switch.sh
+      - name: 编译通用游戏库版
+        run: |
+          set -euo pipefail
+          bash batch/tools/build_nro_wsl.sh --no-patch
+          cp batch/dist/krkrsdl2.nro dist/KRKR-Batch.nro
+      - name: 应用直启补丁并增量编译专属版
+        run: |
+          set -euo pipefail
+          engine="$PWD/batch/upstream/krkr-ns"
+          patch --batch -d "$engine" -p1 < Sharin-v0.2.0.patch
+          cmake -S "$engine/krkrsdl2" -B "$engine/build-switch" -DSWITCH_APP_NAME='车轮之国，向日葵的少女'
+          bash batch/tools/build_nro_wsl.sh --no-patch
+          cp batch/dist/krkrsdl2.nro dist/Sharin.nro
+      - name: 校验 NRO 文件头、名称、入口和资源区
+        run: |
+          set -euo pipefail
+          cd dist
+          python3 - <<'PY'
+          from pathlib import Path
+          from struct import unpack_from
+          for name in ('KRKR-Batch', 'Sharin'):
+              data = Path(name + '.nro').read_bytes()
+              assert data[16:20] == b'NRO0', name
+              base, = unpack_from('<I', data, 24)
+              assert data[base:base+4] == b'ASET', name
+              off, size, rom, length = unpack_from('<4Q', data, base + 24)
+              assert size >= 0x4000 and base + rom + length <= len(data) and length > 0, name
+              title = data[base+off:base+off+512].split(b'\0')[0].decode('utf-8')
+              content = data[base+rom:base+rom+length]
+              assert b'startup.tjs' in content and (b'sharinReady' in content) == (name == 'Sharin'), name
+              if name == 'Sharin':
+                  assert title == '车轮之国，向日葵的少女' and b'akcn.xp3' in content
+              print(name, title, len(data))
+          PY
+          sha256sum *.nro > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KRKR-Switch-${{ github.run_number }}
+          path: |
+            dist/KRKR-Batch.nro
+            dist/Sharin.nro
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
